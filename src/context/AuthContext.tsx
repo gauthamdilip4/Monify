@@ -16,6 +16,7 @@ import {
 } from 'firebase/auth';
 import { auth } from '../lib/firebase';
 import { ensureUserProfile } from '../services/firestoreService';
+import { LOCAL_MODE_KEY } from '../services/storageService';
 
 export type AuthScreen = 'login' | 'register' | 'forgot-password';
 
@@ -24,6 +25,9 @@ interface AuthContextValue {
   authLoading: boolean;
   authScreen: AuthScreen;
   setAuthScreen: (screen: AuthScreen) => void;
+  localMode: boolean;
+  enterLocalMode: () => void;
+  exitLocalMode: () => void;
   loginWithEmail: (email: string, password: string, rememberMe: boolean) => Promise<void>;
   registerWithEmail: (name: string, email: string, password: string) => Promise<void>;
   loginWithGoogle: () => Promise<void>;
@@ -33,10 +37,19 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+function readInitialLocalMode(): boolean {
+  try {
+    return window.localStorage.getItem(LOCAL_MODE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [authScreen, setAuthScreen] = useState<AuthScreen>('login');
+  const [localMode, setLocalMode] = useState<boolean>(readInitialLocalMode);
   const pendingNameRef = useRef<string | undefined>(undefined);
 
   useEffect(() => {
@@ -50,12 +63,36 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           console.error('Failed ensuring user profile:', err);
         }
         setUser(firebaseUser);
+        setLocalMode(false);
+        try {
+          window.localStorage.removeItem(LOCAL_MODE_KEY);
+        } catch {
+          // Ignore storage restriction
+        }
       } else {
         setUser(null);
       }
       setAuthLoading(false);
     });
     return () => unsubscribe();
+  }, []);
+
+  const enterLocalMode = useCallback(() => {
+    setLocalMode(true);
+    try {
+      window.localStorage.setItem(LOCAL_MODE_KEY, 'true');
+    } catch {
+      // Ignore storage restriction
+    }
+  }, []);
+
+  const exitLocalMode = useCallback(() => {
+    setLocalMode(false);
+    try {
+      window.localStorage.removeItem(LOCAL_MODE_KEY);
+    } catch {
+      // Ignore storage restriction
+    }
   }, []);
 
   const loginWithEmail = useCallback(
@@ -105,9 +142,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const logout = useCallback(async () => {
-    await signOut(auth);
+    if (auth.currentUser) {
+      await signOut(auth);
+    }
+    exitLocalMode();
     setAuthScreen('login');
-  }, []);
+  }, [exitLocalMode]);
 
   return (
     <AuthContext.Provider
@@ -116,6 +156,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         authLoading,
         authScreen,
         setAuthScreen,
+        localMode,
+        enterLocalMode,
+        exitLocalMode,
         loginWithEmail,
         registerWithEmail,
         loginWithGoogle,

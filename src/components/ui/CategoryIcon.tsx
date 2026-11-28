@@ -5,7 +5,9 @@ import {
   Coins,
   GraduationCap,
   HeartPulse,
+  Home,
   Laptop,
+  PiggyBank,
   Receipt,
   ShoppingBag,
   TrendingUp,
@@ -29,16 +31,22 @@ export function CategoryIcon({ category, size = 16, className = '' }: CategoryIc
         return <Utensils size={size} />;
       case 'Shopping':
         return <ShoppingBag size={size} />;
+      case 'Transport':
       case 'Transportation':
         return <Car size={size} />;
+      case 'Rent':
+        return <Home size={size} />;
       case 'Education':
         return <GraduationCap size={size} />;
       case 'Entertainment':
         return <Clapperboard size={size} />;
+      case 'Health':
       case 'Healthcare':
         return <HeartPulse size={size} />;
       case 'Bills':
         return <Receipt size={size} />;
+      case 'Savings':
+        return <PiggyBank size={size} />;
       case 'Salary':
         return <Briefcase size={size} />;
       case 'Freelance':

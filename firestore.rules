@@ -40,7 +40,7 @@ service cloud.firestore {
       ])
       && data.keys().hasOnly([
         'uid', 'name', 'email', 'role', 'avatarUrl', 'currency', 'theme',
-        'openingBalance', 'customExpenseCategories', 'customIncomeCategories',
+        'openingBalance', 'overallMonthlyBudget', 'customExpenseCategories', 'customIncomeCategories',
         'dismissedAlertIds', 'createdAt', 'updatedAt'
       ])
       && data.uid is string
@@ -60,6 +60,7 @@ service cloud.firestore {
       && data.currency in ['INR', 'USD', 'EUR', 'GBP']
       && data.theme in ['dark', 'light']
       && (!('openingBalance' in data) || (data.openingBalance is number && data.openingBalance >= -1000000000 && data.openingBalance <= 1000000000))
+      && (!('overallMonthlyBudget' in data) || (data.overallMonthlyBudget is number && data.overallMonthlyBudget >= 0 && data.overallMonthlyBudget <= 1000000000))
       && (!('customExpenseCategories' in data) || (
         data.customExpenseCategories is list
         && data.customExpenseCategories.size() <= 25
@@ -169,7 +170,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'name', 'email', 'role', 'avatarUrl', 'currency', 'theme',
-          'openingBalance', 'customExpenseCategories', 'customIncomeCategories',
+          'openingBalance', 'overallMonthlyBudget', 'customExpenseCategories', 'customIncomeCategories',
           'dismissedAlertIds', 'updatedAt'
         ]);
       allow delete: if false;

@@ -2,12 +2,16 @@ export type TransactionType = 'income' | 'expense';
 
 export type DefaultExpenseCategory =
   | 'Food'
-  | 'Shopping'
+  | 'Transport'
   | 'Transportation'
-  | 'Education'
-  | 'Entertainment'
-  | 'Healthcare'
+  | 'Rent'
+  | 'Shopping'
   | 'Bills'
+  | 'Entertainment'
+  | 'Health'
+  | 'Healthcare'
+  | 'Education'
+  | 'Savings'
   | 'Other';
 
 export type DefaultIncomeCategory =
@@ -87,6 +91,7 @@ export interface PersistedFinanceState {
   currency: CurrencyCode;
   theme: ThemeMode;
   openingBalance: number;
+  overallMonthlyBudget: number;
   customExpenseCategories: string[];
   customIncomeCategories: string[];
   profile: UserProfile;
@@ -106,6 +111,14 @@ export interface TransactionFilters {
 
 export interface BudgetStatus {
   budget: Budget;
+  spent: number;
+  remaining: number;
+  percentage: number;
+  status: 'normal' | 'warning' | 'exceeded';
+}
+
+export interface OverallBudgetStatus {
+  limit: number;
   spent: number;
   remaining: number;
   percentage: number;

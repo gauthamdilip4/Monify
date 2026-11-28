@@ -31,6 +31,7 @@ export interface UserDocument extends UserProfile {
   currency: CurrencyCode;
   theme: ThemeMode;
   openingBalance: number;
+  overallMonthlyBudget: number;
   customExpenseCategories: string[];
   customIncomeCategories: string[];
   dismissedAlertIds: string[];
@@ -67,6 +68,8 @@ export async function ensureUserProfile(
         currency: (data.currency as CurrencyCode) || 'INR',
         theme: data.theme === 'light' ? 'light' : 'dark',
         openingBalance: typeof data.openingBalance === 'number' ? data.openingBalance : 0,
+        overallMonthlyBudget:
+          typeof data.overallMonthlyBudget === 'number' ? data.overallMonthlyBudget : 0,
         customExpenseCategories: Array.isArray(data.customExpenseCategories)
           ? data.customExpenseCategories.slice(0, 25)
           : [],
@@ -95,6 +98,7 @@ export async function ensureUserProfile(
       currency: 'INR' as CurrencyCode,
       theme: 'dark' as ThemeMode,
       openingBalance: 0,
+      overallMonthlyBudget: 0,
       customExpenseCategories: [] as string[],
       customIncomeCategories: [] as string[],
       dismissedAlertIds: [] as string[],
@@ -112,6 +116,7 @@ export async function ensureUserProfile(
       currency: payload.currency,
       theme: payload.theme,
       openingBalance: 0,
+      overallMonthlyBudget: 0,
       customExpenseCategories: [],
       customIncomeCategories: [],
       dismissedAlertIds: [],
@@ -141,6 +146,8 @@ export function subscribeToUserDocument(
         currency: (d.currency as CurrencyCode) || 'INR',
         theme: d.theme === 'light' ? 'light' : 'dark',
         openingBalance: typeof d.openingBalance === 'number' ? d.openingBalance : 0,
+        overallMonthlyBudget:
+          typeof d.overallMonthlyBudget === 'number' ? d.overallMonthlyBudget : 0,
         customExpenseCategories: Array.isArray(d.customExpenseCategories)
           ? d.customExpenseCategories.slice(0, 25)
           : [],
@@ -427,6 +434,7 @@ export async function updateUserSettingsDoc(
     currency: CurrencyCode;
     theme: ThemeMode;
     openingBalance: number;
+    overallMonthlyBudget: number;
     customExpenseCategories: string[];
     customIncomeCategories: string[];
     dismissedAlertIds: string[];
@@ -446,6 +454,10 @@ export async function updateUserSettingsDoc(
   if (updates.openingBalance !== undefined) {
     const num = Number(updates.openingBalance);
     clean.openingBalance = Number.isFinite(num) ? Math.max(-1000000000, Math.min(1000000000, num)) : 0;
+  }
+  if (updates.overallMonthlyBudget !== undefined) {
+    const num = Number(updates.overallMonthlyBudget);
+    clean.overallMonthlyBudget = Number.isFinite(num) ? Math.max(0, Math.min(1000000000, num)) : 0;
   }
   if (updates.customExpenseCategories !== undefined) {
     clean.customExpenseCategories = updates.customExpenseCategories

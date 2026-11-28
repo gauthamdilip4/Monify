@@ -53,7 +53,7 @@ function DashboardRouter() {
 }
 
 function AuthGate() {
-  const { user, authLoading, authScreen } = useAuth();
+  const { user, localMode, authLoading, authScreen } = useAuth();
 
   if (authLoading) {
     return (
@@ -72,7 +72,7 @@ function AuthGate() {
     );
   }
 
-  if (!user) {
+  if (!user && !localMode) {
     return (
       <AuthLayout>
         <AnimatePresence mode="wait">

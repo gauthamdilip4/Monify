@@ -41,6 +41,9 @@
         "openingBalance": {
           "type": "number"
         },
+        "overallMonthlyBudget": {
+          "type": "number"
+        },
         "customExpenseCategories": {
           "type": "array"
         },

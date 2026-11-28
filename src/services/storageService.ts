@@ -1,8 +1,27 @@
 import type { PersistedFinanceState } from '../types/finance';
 
 export const STORAGE_KEY = 'monify_finance_state_v1';
+export const THEME_PREF_KEY = 'monify_theme_pref_v1';
+export const LOCAL_MODE_KEY = 'monify_local_mode_v1';
 
 export const DEFAULT_AVATAR_URL = '/src/assets/images/avatar_monify_user_1795830832698.jpg';
+
+export function loadThemePreference(): 'dark' | 'light' {
+  try {
+    const val = window.localStorage.getItem(THEME_PREF_KEY);
+    return val === 'light' ? 'light' : 'dark';
+  } catch {
+    return 'dark';
+  }
+}
+
+export function saveThemePreference(theme: 'dark' | 'light'): void {
+  try {
+    window.localStorage.setItem(THEME_PREF_KEY, theme);
+  } catch {
+    // Ignore storage restriction
+  }
+}
 
 function padMonth(date: Date, monthOffset: number, day: number): string {
   const d = new Date(date.getFullYear(), date.getMonth() + monthOffset, day);
@@ -22,8 +41,9 @@ export function createDemoState(referenceDate: Date = new Date()): PersistedFina
 
   return {
     currency: 'INR',
-    theme: 'dark',
+    theme: loadThemePreference(),
     openingBalance: 0,
+    overallMonthlyBudget: 90000,
     customExpenseCategories: [],
     customIncomeCategories: [],
     dismissedAlertIds: [],
@@ -455,12 +475,12 @@ export function createDemoState(referenceDate: Date = new Date()): PersistedFina
   };
 }
 
-export function loadFinanceState(): PersistedFinanceState {
+export function loadFinanceState(key: string = STORAGE_KEY): PersistedFinanceState {
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
+    const raw = window.localStorage.getItem(key);
     if (!raw) {
       const demo = createDemoState();
-      saveFinanceState(demo);
+      saveFinanceState(demo, key);
       return demo;
     }
     const parsed = JSON.parse(raw) as Partial<PersistedFinanceState>;
@@ -470,8 +490,12 @@ export function loadFinanceState(): PersistedFinanceState {
       budgets: Array.isArray(parsed.budgets) ? parsed.budgets : fallback.budgets,
       savingsGoals: Array.isArray(parsed.savingsGoals) ? parsed.savingsGoals : fallback.savingsGoals,
       currency: parsed.currency ?? fallback.currency,
-      theme: parsed.theme === 'light' ? 'light' : 'dark',
+      theme: parsed.theme === 'light' ? 'light' : parsed.theme === 'dark' ? 'dark' : loadThemePreference(),
       openingBalance: typeof parsed.openingBalance === 'number' ? parsed.openingBalance : 0,
+      overallMonthlyBudget:
+        typeof parsed.overallMonthlyBudget === 'number' && parsed.overallMonthlyBudget >= 0
+          ? parsed.overallMonthlyBudget
+          : fallback.overallMonthlyBudget,
       customExpenseCategories: Array.isArray(parsed.customExpenseCategories)
         ? parsed.customExpenseCategories
         : [],
@@ -486,10 +510,14 @@ export function loadFinanceState(): PersistedFinanceState {
   }
 }
 
-export function saveFinanceState(state: PersistedFinanceState): void {
+export function saveFinanceState(state: PersistedFinanceState, key: string = STORAGE_KEY): void {
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    window.localStorage.setItem(key, JSON.stringify(state));
   } catch {
     // Ignore quota errors in restricted storage modes
   }
+}
+
+export function getUserCacheKey(uid: string): string {
+  return `${STORAGE_KEY}_uid_${uid}`;
 }

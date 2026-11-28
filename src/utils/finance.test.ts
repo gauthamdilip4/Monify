@@ -4,6 +4,7 @@ import {
   buildExpenseDistribution,
   buildIncomeExpenseSeries,
   calculateBudgetStatuses,
+  calculateOverallBudgetStatus,
   calculateSummaryMetrics,
   filterAndSortTransactions,
   generateBudgetAlerts,
@@ -214,4 +215,34 @@ test('getCategoryColor returns deterministic palette hex for custom categories a
   );
   assert.equal(lastMonthTxs.length, 2);
   assert.ok(lastMonthTxs.every((tx) => tx.date.startsWith('2026-10')));
+});
+
+test('calculateOverallBudgetStatus computes normal, 80% warning, and 100% exceeded states with alerts', () => {
+  // November expenses in sampleTransactions = 8500 + 3500 = 12000
+  const normal = calculateOverallBudgetStatus(sampleTransactions, 20000, '2026-11');
+  assert.equal(normal.spent, 12000);
+  assert.equal(normal.remaining, 8000);
+  assert.equal(normal.percentage, 60);
+  assert.equal(normal.status, 'normal');
+
+  const warning = calculateOverallBudgetStatus(sampleTransactions, 15000, '2026-11');
+  assert.equal(warning.percentage, 80);
+  assert.equal(warning.status, 'warning');
+
+  const exceeded = calculateOverallBudgetStatus(sampleTransactions, 10000, '2026-11');
+  assert.equal(exceeded.percentage, 120);
+  assert.equal(exceeded.remaining, -2000);
+  assert.equal(exceeded.status, 'exceeded');
+
+  const alerts = generateBudgetAlerts([], 'INR', exceeded);
+  assert.equal(alerts.length, 1);
+  assert.equal(alerts[0].id, 'budget-exceeded-overall-monthly');
+  assert.equal(alerts[0].severity, 'exceeded');
+});
+
+test('Rent, Savings, Transport, and Health categories have dedicated palette colors', () => {
+  assert.equal(getCategoryColor('Rent'), '#6366F1');
+  assert.equal(getCategoryColor('Savings'), '#14B8A6');
+  assert.equal(getCategoryColor('Transport'), '#22D3EE');
+  assert.equal(getCategoryColor('Health'), '#10B981');
 });

@@ -10,6 +10,7 @@ export function SettingsPage() {
   const { logout } = useAuth();
   const {
     state,
+    storageMode,
     setCurrency,
     setTheme,
     updateProfile,
@@ -208,7 +209,11 @@ export function SettingsPage() {
             Data &amp; Reports
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Your records are securely isolated to your authenticated Firebase Firestore account
+            {storageMode === 'local'
+              ? 'Your records are currently stored locally in browser localStorage.'
+              : storageMode === 'offline-fallback'
+              ? 'Offline fallback active — changes are cached in browser localStorage until cloud sync resumes.'
+              : 'Your records are securely isolated to your authenticated Firebase Firestore account.'}
           </p>
         </div>
 

@@ -1,11 +1,11 @@
 import React, { useState } from 'react';
 import { motion } from 'motion/react';
-import { ArrowRight, Eye, EyeOff, Loader2, Lock, Mail } from 'lucide-react';
+import { ArrowRight, Eye, EyeOff, HardDrive, Loader2, Lock, Mail } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { extractFirebaseErrorCode, isValidEmail, mapFirebaseAuthError } from '../../utils/validation';
 
 export function LoginPage() {
-  const { loginWithEmail, loginWithGoogle, setAuthScreen } = useAuth();
+  const { loginWithEmail, loginWithGoogle, setAuthScreen, enterLocalMode } = useAuth();
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -200,6 +200,16 @@ export function LoginPage() {
           </svg>
         )}
         <span>Continue with Google</span>
+      </button>
+
+      <button
+        type="button"
+        onClick={enterLocalMode}
+        disabled={loading || googleLoading}
+        className="w-full py-2.5 px-4 rounded-xl border border-slate-700/60 bg-slate-900/50 hover:bg-[#17243A]/70 text-xs font-semibold text-slate-300 transition-colors flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer"
+      >
+        <HardDrive size={15} className="text-[#22D3EE]" />
+        <span>Continue in Offline / Local Mode</span>
       </button>
 
       <p className="text-center text-xs text-slate-400">

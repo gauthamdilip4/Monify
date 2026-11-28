@@ -6,6 +6,7 @@ import type {
   FinancialInsight,
   NavPage,
   NotificationItem,
+  OverallBudgetStatus,
   PersistedFinanceState,
   SavingsGoal,
   ThemeMode,
@@ -18,6 +19,7 @@ import {
   EXPENSE_CATEGORIES,
   INCOME_CATEGORIES,
   calculateBudgetStatuses,
+  calculateOverallBudgetStatus,
   calculateSummaryMetrics,
   generateBudgetAlerts,
   generateFinancialInsights,
@@ -28,6 +30,7 @@ import {
 import { getMonthKey, getTodayIsoDate } from '../utils/formatters';
 import { isValidCategoryName, sanitizeString } from '../utils/validation';
 import { useAuth } from './AuthContext';
+import { checkFirestoreConnection } from '../lib/firebase';
 import {
   clearUserFinancialData,
   createBudgetDoc,
@@ -46,12 +49,25 @@ import {
   updateTransactionDoc,
   updateUserSettingsDoc,
 } from '../services/firestoreService';
-import { DEFAULT_AVATAR_URL } from '../services/storageService';
+import {
+  DEFAULT_AVATAR_URL,
+  STORAGE_KEY,
+  createDemoState,
+  getUserCacheKey,
+  loadFinanceState,
+  loadThemePreference,
+  saveFinanceState,
+  saveThemePreference,
+} from '../services/storageService';
+
+export type StorageMode = 'cloud' | 'local' | 'offline-fallback';
 
 interface FinanceContextValue {
   state: PersistedFinanceState;
+  storageMode: StorageMode;
   dataLoading: boolean;
   dataError: string | null;
+  retryCloudSync: () => Promise<void>;
   activePage: NavPage;
   setActivePage: (page: NavPage) => void;
   globalSearch: string;
@@ -59,6 +75,7 @@ interface FinanceContextValue {
   expenseCategories: string[];
   incomeCategories: string[];
   summary: SummaryMetrics;
+  overallBudgetStatus: OverallBudgetStatus;
   budgetStatuses: BudgetStatus[];
   notifications: NotificationItem[];
   insights: FinancialInsight[];
@@ -71,6 +88,7 @@ interface FinanceContextValue {
   addBudget: (budget: Omit<Budget, 'id'>) => Promise<void>;
   updateBudget: (id: string, limit: number) => Promise<void>;
   deleteBudget: (id: string) => Promise<void>;
+  setOverallMonthlyBudget: (limit: number) => Promise<void>;
   addGoal: (goal: Omit<SavingsGoal, 'id'>) => Promise<void>;
   updateGoal: (id: string, goal: Omit<SavingsGoal, 'id'>) => Promise<void>;
   deleteGoal: (id: string) => Promise<void>;
@@ -101,6 +119,10 @@ const FinanceContext = createContext<FinanceContextValue | null>(null);
 
 function makeToastId(): string {
   return `toast-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function makeLocalId(prefix: string): string {
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
 function triggerFileDownload(filename: string, content: string, mimeType: string) {
@@ -137,8 +159,9 @@ const EMPTY_STATE: PersistedFinanceState = {
   budgets: [],
   savingsGoals: [],
   currency: 'INR',
-  theme: 'dark',
+  theme: loadThemePreference(),
   openingBalance: 0,
+  overallMonthlyBudget: 0,
   customExpenseCategories: [],
   customIncomeCategories: [],
   profile: {
@@ -151,21 +174,25 @@ const EMPTY_STATE: PersistedFinanceState = {
 };
 
 export function FinanceProvider({ children }: { children: React.ReactNode }) {
-  const { user } = useAuth();
+  const { user, localMode } = useAuth();
 
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [budgets, setBudgets] = useState<Budget[]>([]);
   const [savingsGoals, setSavingsGoals] = useState<SavingsGoal[]>([]);
   const [currency, setCurrencyState] = useState<CurrencyCode>('INR');
-  const [theme, setThemeState] = useState<ThemeMode>('dark');
+  const [theme, setThemeState] = useState<ThemeMode>(loadThemePreference);
   const [openingBalance, setOpeningBalanceState] = useState<number>(0);
+  const [overallMonthlyBudget, setOverallMonthlyBudgetState] = useState<number>(0);
   const [customExpenseCategories, setCustomExpenseCategories] = useState<string[]>([]);
   const [customIncomeCategories, setCustomIncomeCategories] = useState<string[]>([]);
   const [profile, setProfile] = useState<UserProfile>(EMPTY_STATE.profile);
   const [dismissedAlertIds, setDismissedAlertIds] = useState<string[]>([]);
 
+  const [storageMode, setStorageMode] = useState<StorageMode>('cloud');
+  const [localHydrated, setLocalHydrated] = useState(false);
   const [dataLoading, setDataLoading] = useState(false);
   const [dataError, setDataError] = useState<string | null>(null);
+  const [syncAttempt, setSyncAttempt] = useState(0);
 
   const [activePage, setActivePage] = useState<NavPage>('overview');
   const [globalSearch, setGlobalSearch] = useState('');
@@ -189,7 +216,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     [dismissToast]
   );
 
-  // Sync theme class on <html>
+  // Sync theme class on <html> and persist preference
   useEffect(() => {
     const root = document.documentElement;
     if (theme === 'dark') {
@@ -197,16 +224,105 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     } else {
       root.classList.remove('dark');
     }
+    saveThemePreference(theme);
   }, [theme]);
 
-  // Subscribe strictly to authenticated user's Firestore collections
+  const applyPersistedState = useCallback((loaded: PersistedFinanceState) => {
+    setTransactions(loaded.transactions);
+    setBudgets(loaded.budgets);
+    setSavingsGoals(loaded.savingsGoals);
+    setCurrencyState(loaded.currency);
+    setThemeState(loaded.theme);
+    setOpeningBalanceState(loaded.openingBalance);
+    setOverallMonthlyBudgetState(loaded.overallMonthlyBudget ?? 0);
+    setCustomExpenseCategories(loaded.customExpenseCategories);
+    setCustomIncomeCategories(loaded.customIncomeCategories);
+    setProfile(loaded.profile);
+    setDismissedAlertIds(loaded.dismissedAlertIds);
+  }, []);
+
+  const state: PersistedFinanceState = useMemo(
+    () => ({
+      transactions,
+      budgets,
+      savingsGoals,
+      currency,
+      theme,
+      openingBalance,
+      overallMonthlyBudget,
+      customExpenseCategories,
+      customIncomeCategories,
+      profile,
+      dismissedAlertIds,
+    }),
+    [
+      transactions,
+      budgets,
+      savingsGoals,
+      currency,
+      theme,
+      openingBalance,
+      overallMonthlyBudget,
+      customExpenseCategories,
+      customIncomeCategories,
+      profile,
+      dismissedAlertIds,
+    ]
+  );
+
+  // Persist local state or cached cloud state only after hydration completes
   useEffect(() => {
+    if (localMode && !user) {
+      if (localHydrated) {
+        saveFinanceState(state, STORAGE_KEY);
+      }
+    } else if (user && storageMode === 'cloud' && !dataLoading) {
+      saveFinanceState(state, getUserCacheKey(user.uid));
+    }
+  }, [state, localMode, localHydrated, user, storageMode, dataLoading]);
+
+  // Listen to browser online/offline transitions
+  useEffect(() => {
+    if (!user) return;
+    const handleOffline = () => {
+      setStorageMode('offline-fallback');
+      setDataError('You appear to be offline. Changes are safely cached in localStorage.');
+    };
+    const handleOnline = () => {
+      setStorageMode('cloud');
+      setDataError(null);
+      setSyncAttempt((n) => n + 1);
+    };
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('online', handleOnline);
+    return () => {
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [user]);
+
+  // Load local mode or subscribe to authenticated user's Firestore collections
+  useEffect(() => {
+    if (localMode && !user) {
+      setStorageMode('local');
+      setDataError(null);
+      setDataLoading(false);
+      const localState = loadFinanceState(STORAGE_KEY);
+      applyPersistedState(localState);
+      setLocalHydrated(true);
+      return;
+    }
+
+    setLocalHydrated(false);
+
     if (!user) {
+      setStorageMode('cloud');
       setTransactions([]);
       setBudgets([]);
       setSavingsGoals([]);
       setCurrencyState('INR');
       setOpeningBalanceState(0);
+      setOverallMonthlyBudgetState(0);
       setCustomExpenseCategories([]);
       setCustomIncomeCategories([]);
       setProfile(EMPTY_STATE.profile);
@@ -221,6 +337,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       return;
     }
 
+    setStorageMode(navigator.onLine ? 'cloud' : 'offline-fallback');
     setDataLoading(true);
     setDataError(null);
     setProfile({
@@ -239,13 +356,30 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     };
 
     const handleSubError = (err: Error) => {
-      setDataError(err.message);
+      const msg = err.message || 'Unable to reach Firestore';
+      const isNetworkOrOffline =
+        !navigator.onLine ||
+        msg.toLowerCase().includes('offline') ||
+        msg.toLowerCase().includes('unavailable');
+
+      if (isNetworkOrOffline) {
+        setStorageMode('offline-fallback');
+        const cached = window.localStorage.getItem(getUserCacheKey(user.uid));
+        if (cached) {
+          applyPersistedState(loadFinanceState(getUserCacheKey(user.uid)));
+        }
+        setDataError('Cloud sync unavailable — running on localStorage fallback.');
+      } else {
+        setDataError(msg);
+      }
       setDataLoading(false);
     };
 
     const unsubUser = subscribeToUserDocument(
       user.uid,
       (docData) => {
+        setStorageMode('cloud');
+        setDataError(null);
         setProfile({
           name: docData.name,
           email: docData.email,
@@ -255,6 +389,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         setCurrencyState(docData.currency);
         setThemeState(docData.theme);
         setOpeningBalanceState(docData.openingBalance);
+        setOverallMonthlyBudgetState(docData.overallMonthlyBudget ?? 0);
         setCustomExpenseCategories(docData.customExpenseCategories);
         setCustomIncomeCategories(docData.customIncomeCategories);
         setDismissedAlertIds(docData.dismissedAlertIds);
@@ -299,7 +434,31 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       unsubBd();
       unsubSg();
     };
-  }, [user]);
+  }, [user, localMode, syncAttempt, applyPersistedState]);
+
+  const retryCloudSync = useCallback(async () => {
+    if (!user) return;
+    const online = await checkFirestoreConnection();
+    if (online) {
+      setStorageMode('cloud');
+      setDataError(null);
+      setSyncAttempt((n) => n + 1);
+      pushToast({
+        title: 'Cloud sync restored',
+        description: 'Connected to Firebase Firestore.',
+        variant: 'success',
+      });
+    } else {
+      setStorageMode('offline-fallback');
+      pushToast({
+        title: 'Still offline',
+        description: 'Continuing safely with localStorage persistence.',
+        variant: 'warning',
+      });
+    }
+  }, [user, pushToast]);
+
+  const isLocalPersistenceActive = Boolean((localMode && !user) || storageMode === 'offline-fallback');
 
   const expenseCategories = useMemo(
     () => Array.from(new Set([...EXPENSE_CATEGORIES, ...customExpenseCategories])),
@@ -311,38 +470,16 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     [customIncomeCategories]
   );
 
-  const state: PersistedFinanceState = useMemo(
-    () => ({
-      transactions,
-      budgets,
-      savingsGoals,
-      currency,
-      theme,
-      openingBalance,
-      customExpenseCategories,
-      customIncomeCategories,
-      profile,
-      dismissedAlertIds,
-    }),
-    [
-      transactions,
-      budgets,
-      savingsGoals,
-      currency,
-      theme,
-      openingBalance,
-      customExpenseCategories,
-      customIncomeCategories,
-      profile,
-      dismissedAlertIds,
-    ]
-  );
-
   const currentMonth = getMonthKey();
 
   const summary = useMemo(
     () => calculateSummaryMetrics(transactions, savingsGoals, new Date(), openingBalance),
     [transactions, savingsGoals, openingBalance]
+  );
+
+  const overallBudgetStatus = useMemo(
+    () => calculateOverallBudgetStatus(transactions, overallMonthlyBudget, currentMonth),
+    [transactions, overallMonthlyBudget, currentMonth]
   );
 
   const budgetStatuses = useMemo(
@@ -351,9 +488,9 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
   );
 
   const notifications = useMemo(() => {
-    const allAlerts = generateBudgetAlerts(budgetStatuses, currency);
+    const allAlerts = generateBudgetAlerts(budgetStatuses, currency, overallBudgetStatus);
     return allAlerts.filter((a) => !dismissedAlertIds.includes(a.id));
-  }, [budgetStatuses, currency, dismissedAlertIds]);
+  }, [budgetStatuses, currency, overallBudgetStatus, dismissedAlertIds]);
 
   const insights = useMemo(
     () => generateFinancialInsights(transactions, budgets, savingsGoals, currency),
@@ -386,13 +523,30 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
 
   const addTransaction = useCallback(
     async (tx: Omit<Transaction, 'id' | 'createdAt'>) => {
-      if (!user) return;
+      if (isLocalPersistenceActive || !user) {
+        const nextTx: Transaction = {
+          ...tx,
+          id: makeLocalId('tx'),
+          createdAt: new Date().toISOString(),
+        };
+        setTransactions((prev) => [nextTx, ...prev]);
+        setDismissedAlertIds((prev) =>
+          prev.filter((id) => !id.endsWith(`-${tx.category}`) && !id.includes('overall-monthly'))
+        );
+        pushToast({
+          title: `${tx.type === 'income' ? 'Income' : 'Expense'} added`,
+          description: tx.title,
+          variant: 'success',
+        });
+        return;
+      }
+
       try {
         await createTransactionDoc(user.uid, tx);
-        if (dismissedAlertIds.some((id) => id.endsWith(`-${tx.category}`))) {
+        if (dismissedAlertIds.some((id) => id.endsWith(`-${tx.category}`) || id.includes('overall-monthly'))) {
           await updateUserSettingsDoc(user.uid, {
             dismissedAlertIds: dismissedAlertIds.filter(
-              (id) => !id.endsWith(`-${tx.category}`)
+              (id) => !id.endsWith(`-${tx.category}`) && !id.includes('overall-monthly')
             ),
           });
         }
@@ -409,12 +563,23 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         });
       }
     },
-    [user, dismissedAlertIds, pushToast]
+    [isLocalPersistenceActive, user, dismissedAlertIds, pushToast]
   );
 
   const updateTransaction = useCallback(
     async (id: string, tx: Omit<Transaction, 'id' | 'createdAt'>) => {
-      if (!user) return;
+      if (isLocalPersistenceActive || !user) {
+        setTransactions((prev) =>
+          prev.map((item) => (item.id === id ? { ...item, ...tx } : item))
+        );
+        pushToast({
+          title: 'Transaction updated',
+          description: tx.title,
+          variant: 'info',
+        });
+        return;
+      }
+
       try {
         await updateTransactionDoc(user.uid, id, tx);
         pushToast({
@@ -430,13 +595,25 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         });
       }
     },
-    [user, pushToast]
+    [isLocalPersistenceActive, user, pushToast]
   );
 
   const deleteTransaction = useCallback(
     async (id: string) => {
-      if (!user) return;
       const target = transactions.find((t) => t.id === id);
+      if (isLocalPersistenceActive || !user) {
+        setTransactions((prev) => prev.filter((t) => t.id !== id));
+        if (viewingTransaction?.id === id) {
+          setViewingTransaction(null);
+        }
+        pushToast({
+          title: 'Transaction removed',
+          description: target?.title,
+          variant: 'info',
+        });
+        return;
+      }
+
       try {
         await deleteTransactionDoc(user.uid, id);
         if (viewingTransaction?.id === id) {
@@ -455,14 +632,34 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         });
       }
     },
-    [user, transactions, viewingTransaction, pushToast]
+    [isLocalPersistenceActive, user, transactions, viewingTransaction, pushToast]
   );
 
   const addBudget = useCallback(
     async (budget: Omit<Budget, 'id'>) => {
-      if (!user) return;
+      const exists = budgets.find((b) => b.category === budget.category);
+      if (isLocalPersistenceActive || !user) {
+        if (exists) {
+          setBudgets((prev) =>
+            prev.map((b) => (b.id === exists.id ? { ...b, limit: budget.limit } : b))
+          );
+          pushToast({
+            title: 'Budget limit updated',
+            description: `${budget.category} monthly limit updated.`,
+            variant: 'info',
+          });
+        } else {
+          setBudgets((prev) => [...prev, { ...budget, id: makeLocalId('bd') }]);
+          pushToast({
+            title: 'Budget created',
+            description: `${budget.category} budget is now active.`,
+            variant: 'success',
+          });
+        }
+        return;
+      }
+
       try {
-        const exists = budgets.find((b) => b.category === budget.category);
         if (exists) {
           await updateBudgetDoc(user.uid, exists.id, budget.limit);
           pushToast({
@@ -486,12 +683,18 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         });
       }
     },
-    [user, budgets, pushToast]
+    [isLocalPersistenceActive, user, budgets, pushToast]
   );
 
   const updateBudget = useCallback(
     async (id: string, limit: number) => {
-      if (!user) return;
+      if (isLocalPersistenceActive || !user) {
+        setBudgets((prev) => prev.map((b) => (b.id === id ? { ...b, limit } : b)));
+        setDismissedAlertIds([]);
+        pushToast({ title: 'Budget updated', variant: 'info' });
+        return;
+      }
+
       try {
         await updateBudgetDoc(user.uid, id, limit);
         if (dismissedAlertIds.length > 0) {
@@ -509,13 +712,22 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         });
       }
     },
-    [user, dismissedAlertIds, pushToast]
+    [isLocalPersistenceActive, user, dismissedAlertIds, pushToast]
   );
 
   const deleteBudget = useCallback(
     async (id: string) => {
-      if (!user) return;
       const target = budgets.find((b) => b.id === id);
+      if (isLocalPersistenceActive || !user) {
+        setBudgets((prev) => prev.filter((b) => b.id !== id));
+        pushToast({
+          title: 'Budget deleted',
+          description: target?.category,
+          variant: 'info',
+        });
+        return;
+      }
+
       try {
         await deleteBudgetDoc(user.uid, id);
         pushToast({
@@ -531,12 +743,56 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         });
       }
     },
-    [user, budgets, pushToast]
+    [isLocalPersistenceActive, user, budgets, pushToast]
+  );
+
+  const setOverallMonthlyBudget = useCallback(
+    async (limit: number) => {
+      if (!Number.isFinite(limit) || limit < 0) return;
+      const rounded = Math.round(limit);
+      setOverallMonthlyBudgetState(rounded);
+
+      if (isLocalPersistenceActive || !user) {
+        setDismissedAlertIds((prev) => prev.filter((id) => !id.includes('overall-monthly')));
+        pushToast({
+          title: rounded > 0 ? 'Overall monthly budget saved' : 'Overall monthly budget cleared',
+          variant: 'success',
+        });
+        return;
+      }
+
+      try {
+        await updateUserSettingsDoc(user.uid, {
+          overallMonthlyBudget: rounded,
+          dismissedAlertIds: dismissedAlertIds.filter((id) => !id.includes('overall-monthly')),
+        });
+        pushToast({
+          title: rounded > 0 ? 'Overall monthly budget saved' : 'Overall monthly budget cleared',
+          variant: 'success',
+        });
+      } catch (err) {
+        pushToast({
+          title: 'Could not save monthly budget',
+          description: getActionErrorMessage(err, 'Please try again.'),
+          variant: 'error',
+        });
+      }
+    },
+    [isLocalPersistenceActive, user, dismissedAlertIds, pushToast]
   );
 
   const addGoal = useCallback(
     async (goal: Omit<SavingsGoal, 'id'>) => {
-      if (!user) return;
+      if (isLocalPersistenceActive || !user) {
+        setSavingsGoals((prev) => [...prev, { ...goal, id: makeLocalId('sg') }]);
+        pushToast({
+          title: 'Savings goal created',
+          description: goal.name,
+          variant: 'success',
+        });
+        return;
+      }
+
       try {
         await createGoalDoc(user.uid, goal);
         pushToast({
@@ -552,12 +808,21 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         });
       }
     },
-    [user, pushToast]
+    [isLocalPersistenceActive, user, pushToast]
   );
 
   const updateGoal = useCallback(
     async (id: string, goal: Omit<SavingsGoal, 'id'>) => {
-      if (!user) return;
+      if (isLocalPersistenceActive || !user) {
+        setSavingsGoals((prev) => prev.map((g) => (g.id === id ? { ...goal, id } : g)));
+        pushToast({
+          title: 'Savings goal updated',
+          description: goal.name,
+          variant: 'info',
+        });
+        return;
+      }
+
       try {
         await updateGoalDoc(user.uid, id, goal);
         pushToast({
@@ -573,13 +838,22 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         });
       }
     },
-    [user, pushToast]
+    [isLocalPersistenceActive, user, pushToast]
   );
 
   const deleteGoal = useCallback(
     async (id: string) => {
-      if (!user) return;
       const target = savingsGoals.find((g) => g.id === id);
+      if (isLocalPersistenceActive || !user) {
+        setSavingsGoals((prev) => prev.filter((g) => g.id !== id));
+        pushToast({
+          title: 'Goal deleted',
+          description: target?.name,
+          variant: 'info',
+        });
+        return;
+      }
+
       try {
         await deleteGoalDoc(user.uid, id);
         pushToast({
@@ -595,14 +869,26 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         });
       }
     },
-    [user, savingsGoals, pushToast]
+    [isLocalPersistenceActive, user, savingsGoals, pushToast]
   );
 
   const contributeToGoal = useCallback(
     async (id: string, amount: number) => {
-      if (!user) return;
       const target = savingsGoals.find((g) => g.id === id);
       if (!target || amount <= 0) return;
+
+      if (isLocalPersistenceActive || !user) {
+        setSavingsGoals((prev) =>
+          prev.map((g) => (g.id === id ? { ...g, savedAmount: g.savedAmount + amount } : g))
+        );
+        pushToast({
+          title: 'Funds added to goal',
+          description: target.name,
+          variant: 'success',
+        });
+        return;
+      }
+
       try {
         await updateGoalDoc(user.uid, id, {
           name: target.name,
@@ -624,13 +910,16 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         });
       }
     },
-    [user, savingsGoals, pushToast]
+    [isLocalPersistenceActive, user, savingsGoals, pushToast]
   );
 
   const setCurrency = useCallback(
     async (nextCurrency: CurrencyCode) => {
       setCurrencyState(nextCurrency);
-      if (!user) return;
+      if (isLocalPersistenceActive || !user) {
+        pushToast({ title: `Currency set to ${nextCurrency}`, variant: 'info' });
+        return;
+      }
       try {
         await updateUserSettingsDoc(user.uid, { currency: nextCurrency });
         pushToast({
@@ -645,20 +934,21 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         });
       }
     },
-    [user, pushToast]
+    [isLocalPersistenceActive, user, pushToast]
   );
 
   const setTheme = useCallback(
     async (nextTheme: ThemeMode) => {
       setThemeState(nextTheme);
-      if (!user) return;
+      saveThemePreference(nextTheme);
+      if (isLocalPersistenceActive || !user) return;
       try {
         await updateUserSettingsDoc(user.uid, { theme: nextTheme });
       } catch {
         // Non-blocking theme preference update
       }
     },
-    [user]
+    [isLocalPersistenceActive, user]
   );
 
   const toggleTheme = useCallback(async () => {
@@ -668,9 +958,13 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
 
   const setOpeningBalance = useCallback(
     async (amount: number) => {
-      if (!user || !Number.isFinite(amount)) return;
+      if (!Number.isFinite(amount)) return;
       const rounded = Math.round(amount * 100) / 100;
       setOpeningBalanceState(rounded);
+      if (isLocalPersistenceActive || !user) {
+        pushToast({ title: 'Opening balance updated', variant: 'success' });
+        return;
+      }
       try {
         await updateUserSettingsDoc(user.uid, { openingBalance: rounded });
         pushToast({
@@ -685,12 +979,11 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         });
       }
     },
-    [user, pushToast]
+    [isLocalPersistenceActive, user, pushToast]
   );
 
   const addCustomCategory = useCallback(
     async (type: TransactionType, rawName: string): Promise<string | null> => {
-      if (!user) return null;
       const clean = sanitizeString(rawName, 40);
       if (!isValidCategoryName(clean)) {
         pushToast({
@@ -718,6 +1011,17 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       }
 
       const nextList = [...list, clean];
+      if (isLocalPersistenceActive || !user) {
+        if (type === 'income') setCustomIncomeCategories(nextList);
+        else setCustomExpenseCategories(nextList);
+        pushToast({
+          title: 'Category created',
+          description: `${clean} added to ${type} categories.`,
+          variant: 'success',
+        });
+        return clean;
+      }
+
       try {
         if (type === 'income') {
           setCustomIncomeCategories(nextList);
@@ -741,12 +1045,28 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         return null;
       }
     },
-    [user, incomeCategories, expenseCategories, customIncomeCategories, customExpenseCategories, pushToast]
+    [
+      isLocalPersistenceActive,
+      user,
+      incomeCategories,
+      expenseCategories,
+      customIncomeCategories,
+      customExpenseCategories,
+      pushToast,
+    ]
   );
 
   const updateProfile = useCallback(
     async (nextProfile: UserProfile) => {
-      if (!user) return;
+      if (isLocalPersistenceActive || !user) {
+        setProfile(nextProfile);
+        pushToast({
+          title: 'Profile saved',
+          description: nextProfile.name,
+          variant: 'success',
+        });
+        return;
+      }
       try {
         await updateUserSettingsDoc(user.uid, {
           name: nextProfile.name,
@@ -767,33 +1087,33 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         });
       }
     },
-    [user, pushToast]
+    [isLocalPersistenceActive, user, pushToast]
   );
 
   const dismissNotification = useCallback(
     async (id: string) => {
       const next = [...dismissedAlertIds, id].slice(-50);
       setDismissedAlertIds(next);
-      if (!user) return;
+      if (isLocalPersistenceActive || !user) return;
       try {
         await updateUserSettingsDoc(user.uid, { dismissedAlertIds: next });
       } catch {
         // Ignore non-critical dismissal error
       }
     },
-    [user, dismissedAlertIds]
+    [isLocalPersistenceActive, user, dismissedAlertIds]
   );
 
   const clearNotifications = useCallback(async () => {
     const next = notifications.map((n) => n.id).slice(0, 50);
     setDismissedAlertIds(next);
-    if (!user) return;
+    if (isLocalPersistenceActive || !user) return;
     try {
       await updateUserSettingsDoc(user.uid, { dismissedAlertIds: next });
     } catch {
       // Ignore
     }
-  }, [user, notifications]);
+  }, [isLocalPersistenceActive, user, notifications]);
 
   const exportTransactionsCsv = useCallback(
     (rows?: Transaction[]) => {
@@ -834,7 +1154,18 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
   );
 
   const resetDemoData = useCallback(async () => {
-    if (!user) return;
+    if (isLocalPersistenceActive || !user) {
+      const demo = createDemoState();
+      applyPersistedState(demo);
+      saveFinanceState(demo, STORAGE_KEY);
+      pushToast({
+        title: 'Sample portfolio loaded',
+        description: 'Added sample transactions, budgets, and goals locally.',
+        variant: 'success',
+      });
+      return;
+    }
+
     try {
       await seedSamplePortfolioForUser(user.uid);
       pushToast({
@@ -849,12 +1180,26 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         variant: 'error',
       });
     }
-  }, [user, pushToast]);
+  }, [isLocalPersistenceActive, user, applyPersistedState, pushToast]);
 
   const clearAllData = useCallback(async () => {
-    if (!user) return;
+    if (isLocalPersistenceActive || !user) {
+      setTransactions([]);
+      setBudgets([]);
+      setSavingsGoals([]);
+      setOverallMonthlyBudgetState(0);
+      setDismissedAlertIds([]);
+      pushToast({
+        title: 'All financial records cleared',
+        description: 'Your personal ledger is now empty.',
+        variant: 'warning',
+      });
+      return;
+    }
+
     try {
       await clearUserFinancialData(user.uid);
+      await updateUserSettingsDoc(user.uid, { overallMonthlyBudget: 0 });
       pushToast({
         title: 'All financial records cleared',
         description: 'Your personal ledger is now empty.',
@@ -867,14 +1212,16 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         variant: 'error',
       });
     }
-  }, [user, pushToast]);
+  }, [isLocalPersistenceActive, user, pushToast]);
 
   return (
     <FinanceContext.Provider
       value={{
         state,
+        storageMode,
         dataLoading,
         dataError,
+        retryCloudSync,
         activePage,
         setActivePage,
         globalSearch,
@@ -882,6 +1229,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         expenseCategories,
         incomeCategories,
         summary,
+        overallBudgetStatus,
         budgetStatuses,
         notifications,
         insights,
@@ -894,6 +1242,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         addBudget,
         updateBudget,
         deleteBudget,
+        setOverallMonthlyBudget,
         addGoal,
         updateGoal,
         deleteGoal,

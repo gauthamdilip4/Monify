@@ -6,6 +6,7 @@ import type {
   FinancialInsight,
   IncomeCategory,
   NotificationItem,
+  OverallBudgetStatus,
   SavingsGoal,
   Transaction,
   TransactionFilters,
@@ -14,12 +15,16 @@ import { escapeCsvCell, formatCurrency, formatMonthLabel, getMonthKey } from './
 
 export const EXPENSE_CATEGORIES: ExpenseCategory[] = [
   'Food',
-  'Shopping',
+  'Transport',
   'Transportation',
-  'Education',
-  'Entertainment',
-  'Healthcare',
+  'Rent',
+  'Shopping',
   'Bills',
+  'Entertainment',
+  'Health',
+  'Healthcare',
+  'Education',
+  'Savings',
   'Other',
 ];
 
@@ -34,12 +39,16 @@ export const INCOME_CATEGORIES: IncomeCategory[] = [
 
 export const CATEGORY_COLORS: Record<string, string> = {
   Food: '#7957FF',
-  Shopping: '#3985FF',
+  Transport: '#22D3EE',
   Transportation: '#22D3EE',
-  Education: '#A855F7',
-  Entertainment: '#EC4899',
-  Healthcare: '#10B981',
+  Rent: '#6366F1',
+  Shopping: '#3985FF',
   Bills: '#F59E0B',
+  Entertainment: '#EC4899',
+  Health: '#10B981',
+  Healthcare: '#10B981',
+  Education: '#A855F7',
+  Savings: '#14B8A6',
   Other: '#64748B',
   Salary: '#22C55E',
   Freelance: '#22D3EE',
@@ -354,11 +363,62 @@ export function calculateBudgetStatuses(
   });
 }
 
+export function calculateOverallBudgetStatus(
+  transactions: Transaction[],
+  overallLimit: number,
+  monthKey: string
+): OverallBudgetStatus {
+  let spent = 0;
+  for (const tx of transactions) {
+    if (tx.type !== 'expense') continue;
+    if (tx.date.slice(0, 7) !== monthKey) continue;
+    spent += tx.amount;
+  }
+
+  const limit = Math.max(0, overallLimit);
+  const remaining = limit - spent;
+  const percentage = limit > 0 ? Number(((spent / limit) * 100).toFixed(1)) : 0;
+  let status: OverallBudgetStatus['status'] = 'normal';
+  if (limit > 0 && percentage >= 100) {
+    status = 'exceeded';
+  } else if (limit > 0 && percentage >= 80) {
+    status = 'warning';
+  }
+
+  return {
+    limit,
+    spent,
+    remaining,
+    percentage,
+    status,
+  };
+}
+
 export function generateBudgetAlerts(
   statuses: BudgetStatus[],
-  currency: CurrencyCode
+  currency: CurrencyCode,
+  overallStatus?: OverallBudgetStatus
 ): NotificationItem[] {
   const alerts: NotificationItem[] = [];
+  if (overallStatus && overallStatus.limit > 0) {
+    if (overallStatus.status === 'exceeded') {
+      alerts.push({
+        id: 'budget-exceeded-overall-monthly',
+        title: 'Overall monthly budget exceeded',
+        message: `Spent ${formatCurrency(overallStatus.spent, currency)} of ${formatCurrency(overallStatus.limit, currency)} (${overallStatus.percentage}%).`,
+        severity: 'exceeded',
+        percentage: overallStatus.percentage,
+      });
+    } else if (overallStatus.status === 'warning') {
+      alerts.push({
+        id: 'budget-warning-overall-monthly',
+        title: 'Overall monthly budget nearing limit',
+        message: `Used ${overallStatus.percentage}% (${formatCurrency(overallStatus.spent, currency)} / ${formatCurrency(overallStatus.limit, currency)}).`,
+        severity: 'warning',
+        percentage: overallStatus.percentage,
+      });
+    }
+  }
   for (const item of statuses) {
     if (item.status === 'exceeded') {
       alerts.push({
